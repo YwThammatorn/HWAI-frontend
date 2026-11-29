@@ -524,21 +524,6 @@
     "sectionNumber": "1"
   },
   {
-    "id": "c-mock-39",
-    "name": "โครงสร้างไม่ต่อเนื่อง",
-    "description": "Discrete Structures",
-    "status": "archived",
-    "coverColor": "#1A2D45",
-    "icon": "code",
-    "createdAt": "2023-07-01T00:00:00.000Z",
-    "updatedAt": "2023-12-20T00:00:00.000Z",
-    "code": "01076114",
-    "courseTemplateId": "ct-10",
-    "academicYear": 2566,
-    "term": 1,
-    "sectionNumber": "1"
-  },
-  {
     "id": "c-mock-40",
     "name": "โครงสร้างข้อมูลและอัลกอริทึม",
     "description": "Data Structures and Algorithms",
@@ -639,21 +624,6 @@
     "updatedAt": "2024-12-20T00:00:00.000Z",
     "code": "01076112",
     "courseTemplateId": "ct-9",
-    "academicYear": 2567,
-    "term": 1,
-    "sectionNumber": "1"
-  },
-  {
-    "id": "c-mock-47",
-    "name": "โครงสร้างไม่ต่อเนื่อง",
-    "description": "Discrete Structures",
-    "status": "archived",
-    "coverColor": "#4A6478",
-    "icon": "code",
-    "createdAt": "2024-07-01T00:00:00.000Z",
-    "updatedAt": "2024-12-20T00:00:00.000Z",
-    "code": "01076114",
-    "courseTemplateId": "ct-10",
     "academicYear": 2567,
     "term": 1,
     "sectionNumber": "1"

@@ -43,12 +43,12 @@ test.describe("the deadline is a moment, not just a day", () => {
     expect(dueAt(timed)!.getTime()).toBe(at.getTime());
     expect(dueTimeOf(timed)).toBe("17:00");
     expect(dueTimeLabel(timed, "th")).toBe("17:00 น.");
-    expect(dueTimeLabel(timed, "en")).toBe("5:00 PM");
+    expect(dueTimeLabel(timed, "en")).toBe("17:00");
 
     const old = { dueDate: "2099-12-28" };
     expect(dueAt(old)!.getTime()).toBe(new Date("2099-12-28T23:59:59").getTime());
     expect(dueTimeOf(old)).toBe(DEFAULT_DUE_TIME);
-    expect(dueTimeLabel(old, "en")).toBe("11:59 PM");
+    expect(dueTimeLabel(old, "en")).toBe("23:59");
   });
 
   test("late is measured from the real time: an hour after a 17:00 deadline is late, an hour before is not", () => {
@@ -59,12 +59,12 @@ test.describe("the deadline is a moment, not just a day", () => {
     expect(submissionClosesAt(a)!.getTime()).toBe(dueAt(a)!.getTime());
   });
 
-  test("the assignment page shows the time the teacher set, not a fixed 11:59 PM", async ({ page }) => {
+  test("the assignment page shows the time the teacher set, not a fixed 23:59", async ({ page }) => {
     await seed(page, assignment({ dueAt: deadlineIso("2099-12-28", "17:00") }));
     await page.goto(`${BASE}/teacher/courses/c-dt/assignments/a-dt`);
     await page.waitForLoadState("networkidle");
-    await expect(page.getByText("at 5:00 PM")).toBeVisible();
-    await expect(page.getByText("at 11:59 PM")).toHaveCount(0);
+    await expect(page.getByText("at 17:00")).toBeVisible();
+    await expect(page.getByText("at 23:59")).toHaveCount(0);
   });
 
   test("the edit form shows the time and saves a new one with the day", async ({ page }) => {

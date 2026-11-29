@@ -20,7 +20,7 @@ import Icon from "@/components/Icon";
 import IconTile from "@/components/IconTile";
 function fmtAnnouncementDate(iso: string, lang: string) {
   return new Date(iso).toLocaleDateString(lang === "th" ? "th-TH" : "en-US", {
-    day: "numeric", month: "short", hour: "2-digit", minute: "2-digit",
+    day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
   });
 }
 

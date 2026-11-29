@@ -102,7 +102,7 @@ export default function GradingProgressPage() {
 
   // Grading opens only after the due date and the students' late hour (15/10/2569); an exam is never locked.
   const gradeOpen = gradingOpen(assignment, now);
-  const fmtWhen = (d: Date | null) => (d ? d.toLocaleString(dateLocale(lang), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "");
+  const fmtWhen = (d: Date | null) => (d ? d.toLocaleString(dateLocale(lang), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) : "");
 
   // Group assignments: one row per team instead of one row per student — see
   // groupSubmissionsByTeam / TeamFormationModal / RecheckPage.handleSave.

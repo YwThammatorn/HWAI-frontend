@@ -106,9 +106,9 @@ export const dueTimeOf = (a: Pick<Assignment, "dueDate" | "dueAt">): string => {
 export const dueTimeLabel = (a: Pick<Assignment, "dueDate" | "dueAt">, lang: "th" | "en"): string => {
   const d = dueAt(a);
   if (!d) return "";
-  return lang === "th"
-    ? `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")} น.`
-    : d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+  // 24-hour in both languages (12/11/2569: the advisor misread 12:59 AM as noon)
+  const hhmm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return lang === "th" ? `${hhmm} น.` : hhmm;
 };
 /** The policy when it is usable (a close date after the due date), otherwise undefined: no late work. */
 export const activeLatePolicy = (a: Dated): LatePolicy | undefined => {
