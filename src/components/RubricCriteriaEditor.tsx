@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, Dispatch, SetStateAction } from "react";
+import { useRef, useState, Dispatch, SetStateAction } from "react";
 import { useLanguage } from "@/context/LanguageContext";
 import { RubricCriterion, CriterionLevel, AssignmentAttachment, levelShare } from "@/lib/assignments";
 import RubricPickerModal, { type PickedCriterion } from "@/components/RubricPickerModal";
@@ -9,6 +9,7 @@ import { useCourses } from "@/lib/courses";
 import Modal from "@/components/Modal";
 import { buildCriteria, pickAiTemplate, briefLanguage, blankLevels, resizeLevels, levelDescription, levelsUniform, rubricLevelCount } from "@/lib/rubricTemplates";
 import { levelTone } from "@/lib/rubricLevels";
+import { suggestRubric, RubricAiError, type RubricAiFailure, type RubricAiResult } from "@/lib/api/rubric-ai";
 
 import Icon from "@/components/Icon";
 import IconTile from "@/components/IconTile";
@@ -108,6 +109,11 @@ const MAX_LEVELS = 6;
 
 interface AiSuggestion { name: string; description: string; points: number; levels: CriterionLevel[] }
 
+/** Where the suggestions on screen came from: the AI (Gemini or Claude, through HWAI-backend), or the built-in templates when the AI could not be reached. */
+type AiSource =
+  | { kind: "ai"; note: string; filesRead: string[]; filesSkipped: RubricAiResult["filesSkipped"] }
+  | { kind: "template"; reason: RubricAiFailure };
+
 // The assistant proposes a 4-step scale (best → worst) so each suggested criterion arrives as a real rubric.
 const AI_LEVEL_LABELS = ["ดีเยี่ยม", "ดี", "พอใช้", "ต้องปรับปรุง"];
 
@@ -150,6 +156,9 @@ export default function RubricCriteriaEditor({
   const [aiSuggestions, setAiSuggestions] = useState<AiSuggestion[]>([]);
   const [aiStep, setAiStep] = useState<"brief" | "loading" | "results">("brief");
   const [aiBrief, setAiBrief] = useState("");
+  const [aiSource, setAiSource] = useState<AiSource | null>(null);
+  // the request in flight: closing the dialog or asking again cancels it, so a late answer never lands on a newer one
+  const aiRequest = useRef<AbortController | null>(null);
   // reuse (12/10/2569): pick a rubric used before / keep this one in the subject's library
   const [pickerOpen, setPickerOpen] = useState(false);
   const [saveOpen, setSaveOpen] = useState(false);
@@ -232,23 +241,52 @@ export default function RubricCriteriaEditor({
   // The brief starts out as that, so the assistant is one click away instead of a blank form; the
   // "Fill from assignment" button pulls it again after the teacher has edited or cleared the brief.
   function openAiAssistant() {
+    aiRequest.current?.abort();
     setAiBrief(assignmentBrief());
     setAiSuggestions([]);
+    setAiSource(null);
     setAiStep("brief");
     setAiOpen(true);
   }
 
-  function generateAiSuggestions() {
+  function closeAiAssistant() {
+    aiRequest.current?.abort();
+    aiRequest.current = null;
+    setAiOpen(false);
+  }
+
+  // The AI (Gemini or Claude, set on the backend) drafts the criteria through HWAI-backend (POST /api/rubric-ai/suggest), reading the brief and the assignment's
+  // attached files. When that isn't available (no backend, no API key, AI busy or failing) the built-in templates answer instead,
+  // and the dialog says which of the two the teacher is looking at.
+  async function generateAiSuggestions() {
+    aiRequest.current?.abort();
+    const ctrl = new AbortController();
+    aiRequest.current = ctrl;
     setAiStep("loading");
-    setTimeout(() => {
-      // A brief about UX/UI, an exam or code gets the rubric that fits it (4 levels, level-scored — see lib/rubricTemplates.ts);
-      // anything else keeps the general-purpose suggestions below.
-      const writeIn = briefLanguage(aiBrief, lang === "en" ? "en" : "th");   // the brief's language, not the screen's
+    const writeIn = briefLanguage(aiBrief, lang === "en" ? "en" : "th");   // the brief's language, not the screen's
+    try {
+      const res = await suggestRubric(
+        { brief: aiBrief, lang: writeIn, levelLabels: AI_LEVEL_LABELS, totalPoints: 100, attachments: assignmentAttachments },
+        ctrl.signal,
+      );
+      if (ctrl.signal.aborted) return;
+      setAiSuggestions(res.criteria.map((c) => ({ name: c.name, description: c.description, points: c.points, levels: c.levels })));
+      setAiSource({ kind: "ai", note: res.note, filesRead: res.filesRead, filesSkipped: res.filesSkipped });
+    } catch (err) {
+      if (ctrl.signal.aborted) return;
+      setAiSuggestions(templateSuggestions(writeIn));
+      setAiSource({ kind: "template", reason: err instanceof RubricAiError ? err.reason : "failed" });
+    }
+    if (aiRequest.current === ctrl) aiRequest.current = null;
+    setAiStep("results");
+  }
+
+  // The built-in fallback: a brief about UX/UI, an exam or code gets the rubric that fits it (4 levels, level-scored — see
+  // lib/rubricTemplates.ts); anything else gets the general-purpose suggestions below.
+  function templateSuggestions(writeIn: "th" | "en"): AiSuggestion[] {
       const tpl = pickAiTemplate(aiBrief);
       if (tpl) {
-        setAiSuggestions(buildCriteria(tpl.criteria, 100, writeIn).map((c) => ({ name: c.name, description: c.description, points: c.maxPoints, levels: c.levels })));
-        setAiStep("results");
-        return;
+        return buildCriteria(tpl.criteria, 100, writeIn).map((c) => ({ name: c.name, description: c.description, points: c.maxPoints, levels: c.levels }));
       }
       const base = writeIn === "en"
         ? [
@@ -263,12 +301,10 @@ export default function RubricCriteriaEditor({
             { name: "การนำเสนอและโครงสร้าง", description: "จัดเรียงเนื้อหาได้อย่างเป็นระบบและชัดเจน", points: 20 },
             { name: "ความคิดสร้างสรรค์", description: "แสดงความคิดริเริ่มและมุมมองเชิงวิเคราะห์", points: 10 },
           ];
-      setAiSuggestions(base.map((b) => ({
+      return base.map((b) => ({
         ...b,
         levels: AI_LEVEL_LABELS.map((label, i) => ({ label, description: levelDescription(i, AI_LEVEL_LABELS.length, b.name, writeIn) })),
-      })));
-      setAiStep("results");
-    }, 1500);
+      }));
   }
 
   // Applies exactly what the preview showed, levels included.
@@ -281,7 +317,7 @@ export default function RubricCriteriaEditor({
       levels: s.levels.map((lv) => ({ ...lv })),
       cloIds: [],   // the teacher ticks the CLOs afterwards
     })));
-    setAiOpen(false);
+    closeAiAssistant();
   }
 
   function applyPicked(picked: PickedCriterion[], mode: "replace" | "add", meta: { sourceRubricId?: string } = {}) {
@@ -646,7 +682,7 @@ export default function RubricCriteriaEditor({
       {/* AI Rubric Assistant — brief → suggestions (with each criterion's level rubric) */}
       <Modal
         open={aiOpen}
-        onClose={() => setAiOpen(false)}
+        onClose={closeAiAssistant}
         size="lg"
         title={t("AI ช่วยสร้างเกณฑ์", "AI Rubric Assistant")}
         description={aiStep === "brief"
@@ -655,7 +691,7 @@ export default function RubricCriteriaEditor({
         footer={
           aiStep === "brief" ? (
             <>
-              <button type="button" onClick={() => setAiOpen(false)} className="h-10 px-5 rounded-xl border border-[var(--border)] text-sm font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-bright)] transition-colors">
+              <button type="button" onClick={closeAiAssistant} className="h-10 px-5 rounded-xl border border-[var(--border)] text-sm font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-bright)] transition-colors">
                 {t("ยกเลิก", "Cancel")}
               </button>
               <button
@@ -669,7 +705,7 @@ export default function RubricCriteriaEditor({
             </>
           ) : aiStep === "results" ? (
             <>
-              <button type="button" onClick={() => setAiOpen(false)} className="h-10 px-5 rounded-xl border border-[var(--border)] text-sm font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-bright)] transition-colors">
+              <button type="button" onClick={closeAiAssistant} className="h-10 px-5 rounded-xl border border-[var(--border)] text-sm font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-bright)] transition-colors">
                 {t("ยกเลิก", "Cancel")}
               </button>
               <button
@@ -724,7 +760,11 @@ export default function RubricCriteriaEditor({
             <IconTile icon="spinner" spin size="lg" shape="round" tone="accent" />
             <div className="text-center" role="status">
               <p className="text-sm font-semibold text-[var(--text-primary)]">{t("กำลังวิเคราะห์ชิ้นงาน...", "Analyzing assignment...")}</p>
-              <p className="text-xs text-[var(--text-muted)] mt-1">{t("AI กำลังสร้างเกณฑ์และระดับคะแนนที่เหมาะสม", "AI is generating suitable criteria and levels")}</p>
+              <p className="text-xs text-[var(--text-muted)] mt-1">
+                {assignmentAttachments.some((a) => a.source === "upload")
+                  ? t("AI กำลังอ่านไฟล์แนบและสร้างเกณฑ์กับระดับคะแนน อาจใช้เวลาถึง 1 นาที", "AI is reading the attached files and drafting criteria and levels — this can take up to a minute")
+                  : t("AI กำลังสร้างเกณฑ์และระดับคะแนน อาจใช้เวลาถึง 1 นาที", "AI is drafting criteria and levels — this can take up to a minute")}
+              </p>
             </div>
           </div>
         )}
@@ -744,6 +784,7 @@ export default function RubricCriteriaEditor({
                 {t("แก้ข้อมูลที่ให้ AI", "Edit brief")}
               </button>
             </div>
+            {aiSource && <AiSourceNote source={aiSource} onRetry={generateAiSuggestions} />}
             <div className="space-y-3">
               {aiSuggestions.map((s, i) => (
                 <div key={i} className="rounded-xl border border-[var(--border-subtle)] overflow-hidden">
@@ -779,5 +820,57 @@ export default function RubricCriteriaEditor({
         )}
       </Modal>
     </>
+  );
+}
+
+const SKIP_REASON: Record<RubricAiResult["filesSkipped"][number]["reason"], [string, string]> = {
+  unsupported_type: ["AI อ่านไฟล์ประเภทนี้ไม่ได้", "the AI can't read this file type"],
+  too_large: ["ไฟล์ใหญ่เกินไป", "too large"],
+  not_found: ["หาไฟล์ไม่พบ", "file not found"],
+};
+
+const FALLBACK_REASON: Record<RubricAiFailure, [string, string]> = {
+  not_connected: ["ยังไม่ได้เชื่อมต่อ AI จึงแสดงเกณฑ์ตัวอย่างจากแม่แบบ", "The AI isn't connected, so these are template suggestions"],
+  not_configured: ["ระบบ AI ยังไม่ได้ตั้งค่า จึงแสดงเกณฑ์ตัวอย่างจากแม่แบบ", "The AI isn't set up on the server, so these are template suggestions"],
+  busy: ["AI ไม่ว่างในขณะนี้ จึงแสดงเกณฑ์ตัวอย่างจากแม่แบบ", "The AI is busy right now, so these are template suggestions"],
+  unreadable: ["AI อ่านคำอธิบายหรือไฟล์แนบนี้ไม่ได้ จึงแสดงเกณฑ์ตัวอย่างจากแม่แบบ", "The AI couldn't read this brief or its files, so these are template suggestions"],
+  failed: ["AI ตอบกลับไม่สำเร็จ จึงแสดงเกณฑ์ตัวอย่างจากแม่แบบ", "The AI didn't answer, so these are template suggestions"],
+};
+
+/** Says whether the suggestions are the AI's draft (and which attached files it read) or the template fallback, and why. */
+function AiSourceNote({ source, onRetry }: { source: AiSource; onRetry: () => void }) {
+  const { t } = useLanguage();
+  if (source.kind === "template") {
+    const [th, en] = FALLBACK_REASON[source.reason];
+    return (
+      <div data-testid="ai-source" data-source="template" className="mb-4 flex items-start gap-2 rounded-xl border border-[var(--s-warn-bd)] bg-[var(--s-warn-bg)] px-3.5 py-2.5 text-xs text-[var(--s-warn-text)]">
+        <Icon name="alert-triangle" size="sm" />
+        <span className="min-w-0 flex-1">{t(th, en)}</span>
+        {source.reason !== "not_connected" && (
+          <button type="button" onClick={onRetry} className="shrink-0 font-semibold underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-bright)] rounded">
+            {t("ลองใหม่", "Try again")}
+          </button>
+        )}
+      </div>
+    );
+  }
+  return (
+    <div data-testid="ai-source" data-source="ai" className="mb-4 rounded-xl border border-[var(--s-info-bd)] bg-[var(--s-info-bg)] px-3.5 py-2.5 text-xs text-[var(--s-info-text)] space-y-1">
+      <p className="flex items-start gap-2">
+        <Icon name="star" size="sm" />
+        <span className="min-w-0">
+          {source.filesRead.length > 0
+            ? t(`ร่างโดย AI จากคำอธิบายและไฟล์แนบ: ${source.filesRead.join(", ")}`, `Drafted by AI from the brief and the attached files: ${source.filesRead.join(", ")}`)
+            : t("ร่างโดย AI จากคำอธิบายงาน", "Drafted by AI from the brief")}
+          {" — "}{t("ตรวจและแก้ได้ก่อนบันทึก", "review and edit before saving")}
+        </span>
+      </p>
+      {source.note && <p className="pl-6">{source.note}</p>}
+      {source.filesSkipped.length > 0 && (
+        <p className="pl-6" data-testid="ai-files-skipped">
+          {t("ไม่ได้อ่าน", "Not read")}: {source.filesSkipped.map((f) => `${f.name} (${t(...SKIP_REASON[f.reason])})`).join(", ")}
+        </p>
+      )}
+    </div>
   );
 }
