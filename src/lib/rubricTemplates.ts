@@ -69,11 +69,12 @@ function derivedLevels(spec: CriterionSpec, lang: RubricLang): Four {
 }
 
 /** Criteria ready to store: names carry the file's codes and both languages, as the file's headings do ("C1 · English / ไทย"),
- *  points follow the weights, four levels each. */
-export function buildCriteria(specs: CriterionSpec[], totalPoints: number, lang: RubricLang): BuiltCriterion[] {
+ *  points follow the weights, four levels each. `oneLanguage`: the name in `lang` only ("C1 · ไทย") — what the AI assistant's
+ *  template fallback uses, so a Thai brief gets no English names (28/12/2569). */
+export function buildCriteria(specs: CriterionSpec[], totalPoints: number, lang: RubricLang, oneLanguage = false): BuiltCriterion[] {
   const pts = allocatePoints(totalPoints, specs.map((s) => s.weight));
   return specs.map((s, i) => ({
-    name: `C${i + 1} · ${s.name.en} / ${s.name.th}`,
+    name: oneLanguage ? `C${i + 1} · ${s.name[lang]}` : `C${i + 1} · ${s.name.en} / ${s.name.th}`,
     description: lang === "en" ? (s.aspect ? `Looks at ${s.aspect.en}.` : cap(s.description.en)) : s.description.th,
     maxPoints: pts[i],
     weight: Math.round((pts[i] / totalPoints) * 100),
@@ -400,6 +401,15 @@ export function briefLanguage(brief: string, fallback: "th" | "en"): "th" | "en"
   return fallback;
 }
 
+/**
+ * The language a rubric's text is written in (28/12/2569): the brief's (assignment name + description), else the criteria's own
+ * names, else the screen's. Every sentence the editor writes for the teacher — AI or template — goes by this, so an English
+ * screen never puts English sentences around Thai criteria.
+ */
+export function rubricLanguage(brief: string, criterionNames: string[], screen: "th" | "en"): "th" | "en" {
+  return briefLanguage(brief, briefLanguage(criterionNames.join(" "), screen));
+}
+
 /** null → nothing specific matched: the assistant falls back to its general-purpose suggestions. UX/UI wins over exams, exams over code. */
 export function pickAiTemplate(brief: string): AiTemplate | null {
   if (isUxUi(brief)) return { id: "uxui", criteria: UXUI_FINAL };
@@ -418,7 +428,8 @@ export function levelRatio(i: number, total: number): number {
   return total <= 1 ? 0 : i / (total - 1);
 }
 
-/** Placeholder wording for a level, chosen by where it sits on the scale (used by "Generate" and when a level is added). */
+/** Placeholder wording for a level, chosen by where it sits on the scale (when a level is added, and by "Generate" when the AI
+ *  can't answer). `lang` is the rubric's language — the brief's (rubricLanguage), never just the screen's. */
 export function levelDescription(i: number, total: number, name: string, lang: string): string {
   const r = levelRatio(i, total);
   const en = lang === "en";

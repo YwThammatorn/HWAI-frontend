@@ -174,3 +174,110 @@ test.describe("AI Rubric Assistant — the AI through the backend", () => {
     await expect(page.getByRole("dialog", { name: "AI Rubric Assistant" }).getByLabel("What should this assignment assess?")).toBeVisible();
   });
 });
+
+// A criterion's own "Generate" button (28/12/2569): it used to fill in placeholder sentences in the SCREEN's language, so an English
+// screen wrapped a Thai criterion in English ("Clearly demonstrates ความถูกต้อง... with strong evidence"). Now the AI writes the levels
+// (POST /api/rubric-ai/levels) in the rubric's language — the brief's — and the template fallback follows that language too.
+test.describe("A criterion's Generate button — the rubric's language, not the screen's", () => {
+  const LEVELS = "**/api/rubric-ai/levels";
+  const THAI_LEVELS = {
+    description: "ฟังก์ชัน mean และ median คืนค่าถูกต้องตามสเปก",
+    levels: [
+      { label: "ดีเยี่ยม", description: "คืนค่าถูกต้องครบทั้ง 6 กรณี รวมถึงลิสต์ว่างที่ต้อง raise ValueError" },
+      { label: "ดี", description: "ถูกต้อง 4–5 กรณี" },
+      { label: "ต้องปรับปรุง", description: "ถูกต้องไม่เกิน 3 กรณี" },
+    ],
+    provider: "gemini", model: "gemini-3.5-flash", filesRead: [], filesSkipped: [],
+  };
+  /** English letters outside the words a Thai rubric may keep (names and terms such as Python, pytest, ValueError). */
+  const englishWords = (s: string) => (s.match(/[A-Za-z]{3,}/g) ?? []).filter((w) => !["Python", "pytest", "ValueError", "mean", "median"].includes(w));
+
+  test.beforeEach(async ({ page }) => {
+    await seedTeacher(page);   // English interface
+    await page.goto(`${BASE}/teacher/courses/c-ai/assignments/new`);
+    await page.waitForLoadState("networkidle");
+    await page.getByPlaceholder("เช่น รายงานการวิจัยผู้ใช้").fill("Lab 3: ฟังก์ชันสถิติพื้นฐาน");
+    await page.getByPlaceholder(/^อธิบายวัตถุประสงค์/).fill("เขียนฟังก์ชัน mean และ median ด้วย Python พร้อมชุดทดสอบ pytest");
+    await page.getByLabel("Criterion name").first().fill("ความถูกต้องของฟังก์ชัน");
+  });
+
+  test("asks the AI in Thai for a Thai brief on the English screen, and fills in its levels and the empty description", async ({ page }) => {
+    let sent: Record<string, any> | null = null;
+    await page.route(LEVELS, async (route) => {
+      sent = route.request().postDataJSON();
+      await route.fulfill({ json: THAI_LEVELS });
+    });
+    await page.getByRole("button", { name: "Add New Criterion" }).click();
+    await page.getByLabel("Criterion name").nth(1).fill("ชุดทดสอบ pytest");
+    const card = page.locator("[data-testid^='criterion-card-']").first();
+    await card.getByRole("button", { name: "Generate" }).click();
+
+    await expect(card.getByLabel("ความถูกต้องของฟังก์ชัน — Excellent")).toHaveValue(THAI_LEVELS.levels[0].description);
+    await expect(card.getByLabel("ความถูกต้องของฟังก์ชัน — Needs Improvement")).toHaveValue("ถูกต้องไม่เกิน 3 กรณี");
+    await expect(card.getByPlaceholder("อธิบายสิ่งที่นักศึกษาต้องแสดงในเกณฑ์นี้...")).toHaveValue(THAI_LEVELS.description);
+    await expect(card.locator("[data-testid^='generate-fallback-']")).toHaveCount(0);
+    expect(sent!.lang).toBe("th");
+    expect(sent!.criterion.name).toBe("ความถูกต้องของฟังก์ชัน");
+    expect(sent!.brief).toContain("Lab 3: ฟังก์ชันสถิติพื้นฐาน");
+    expect(sent!.brief).toContain("ชุดทดสอบ pytest");
+    expect(sent!.levelLabels).toEqual(["ดีเยี่ยม", "ดี", "ต้องปรับปรุง"]);   // a Thai rubric's level names, as stored
+    expect(sent!.otherCriteria).toEqual(["ชุดทดสอบ pytest"]);
+  });
+
+  test("the teacher's own description is kept", async ({ page }) => {
+    await page.route(LEVELS, (route) => route.fulfill({ json: THAI_LEVELS }));
+    const card = page.locator("[data-testid^='criterion-card-']").first();
+    await card.getByPlaceholder("อธิบายสิ่งที่นักศึกษาต้องแสดงในเกณฑ์นี้...").fill("ผลลัพธ์ของฟังก์ชันถูกต้อง");
+    await card.getByRole("button", { name: "Generate" }).click();
+    await expect(card.getByLabel("ความถูกต้องของฟังก์ชัน — Good")).toHaveValue("ถูกต้อง 4–5 กรณี");
+    await expect(card.getByPlaceholder("อธิบายสิ่งที่นักศึกษาต้องแสดงในเกณฑ์นี้...")).toHaveValue("ผลลัพธ์ของฟังก์ชันถูกต้อง");
+  });
+
+  test("AI busy → Thai template wording (no English sentences), saying so; Generate again reaches the AI", async ({ page }) => {
+    let calls = 0;
+    await page.route(LEVELS, async (route) => {
+      calls++;
+      if (calls === 1) await route.fulfill({ status: 429, json: { error: "busy" } });
+      else await route.fulfill({ json: THAI_LEVELS });
+    });
+    const card = page.locator("[data-testid^='criterion-card-']").first();
+    await card.getByRole("button", { name: "Generate" }).click();
+    await expect(card.locator("[data-testid^='generate-fallback-']")).toContainText("The AI is busy right now, so the levels use template wording");
+    const wording = await card.locator("textarea[aria-label^='ความถูกต้องของฟังก์ชัน — ']").evaluateAll((els) => els.map((e) => (e as HTMLTextAreaElement).value));
+    expect(wording).toHaveLength(3);
+    for (const w of wording) {
+      expect(w).toMatch(/[฀-๿]/);
+      expect(englishWords(w), `English in "${w}"`).toEqual([]);
+    }
+
+    await card.getByRole("button", { name: "Generate" }).click();
+    await expect(card.getByLabel("ความถูกต้องของฟังก์ชัน — Excellent")).toHaveValue(THAI_LEVELS.levels[0].description);
+    await expect(card.locator("[data-testid^='generate-fallback-']")).toHaveCount(0);
+    expect(calls).toBe(2);
+  });
+
+  test("adding levels to a Thai rubric on the English screen writes Thai, and names the new level in Thai", async ({ page }) => {
+    const header = page.getByTestId("level-control");
+    await header.getByRole("button", { name: "Add a level to every criterion" }).click();
+    await header.getByRole("button", { name: "Add a level to every criterion" }).click();   // 5 levels
+    const card = page.locator("[data-testid^='criterion-card-']").first();
+    const labels = await card.getByLabel("Level name").evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value));
+    expect(labels).toContain("ระดับที่ 4");
+    const added = await card.locator("textarea[aria-label^='ความถูกต้องของฟังก์ชัน — ']").evaluateAll((els) => els.map((e) => (e as HTMLTextAreaElement).value).filter(Boolean));
+    expect(added.length).toBeGreaterThan(0);
+    for (const w of added) expect(englishWords(w), `English in "${w}"`).toEqual([]);
+  });
+
+  test("the assistant's template fallback names a Thai brief's criteria in Thai only", async ({ page }) => {
+    await page.route(SUGGEST, (route) => route.fulfill({ status: 503, json: { error: "not set up" } }));
+    const dialog = await openAssistant(page, "ออกแบบหน้าจอแอปและทำ prototype ใน Figma พร้อม Usability Testing");
+    await expect(dialog.getByTestId("ai-source")).toHaveAttribute("data-source", "template");
+    await dialog.getByRole("button", { name: "Apply Suggestions" }).click();
+    const names = await page.getByLabel("Criterion name").evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value));
+    expect(names.length).toBeGreaterThan(2);
+    for (const n of names) {
+      expect(n).toMatch(/^C\d+ · [฀-๿]/);
+      expect(n, n).not.toContain(" / ");
+    }
+  });
+});

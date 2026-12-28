@@ -7,9 +7,9 @@ import RubricPickerModal, { type PickedCriterion } from "@/components/RubricPick
 import { useRubricLibrary } from "@/lib/rubricLibrary";
 import { useCourses } from "@/lib/courses";
 import Modal from "@/components/Modal";
-import { buildCriteria, pickAiTemplate, briefLanguage, blankLevels, resizeLevels, levelDescription, levelsUniform, rubricLevelCount } from "@/lib/rubricTemplates";
+import { buildCriteria, pickAiTemplate, briefLanguage, rubricLanguage, blankLevels, resizeLevels, levelDescription, levelsUniform, rubricLevelCount } from "@/lib/rubricTemplates";
 import { levelTone } from "@/lib/rubricLevels";
-import { suggestRubric, RubricAiError, type RubricAiFailure, type RubricAiResult } from "@/lib/api/rubric-ai";
+import { suggestRubric, suggestLevels, RubricAiError, type RubricAiFailure, type RubricAiResult } from "@/lib/api/rubric-ai";
 
 import Icon from "@/components/Icon";
 import IconTile from "@/components/IconTile";
@@ -153,6 +153,9 @@ export default function RubricCriteriaEditor({
   const { lang, t } = useLanguage();
   const [aiOpen, setAiOpen] = useState(false);
   const [generating, setGenerating] = useState<Record<string, boolean>>({});
+  // a criterion's "Generate" fell back to template wording: why (shown on that criterion until it is generated again)
+  const [generateFallback, setGenerateFallback] = useState<Record<string, RubricAiFailure | undefined>>({});
+  const generateRequests = useRef<Record<string, AbortController>>({});
   const [aiSuggestions, setAiSuggestions] = useState<AiSuggestion[]>([]);
   const [aiStep, setAiStep] = useState<"brief" | "loading" | "results">("brief");
   const [aiBrief, setAiBrief] = useState("");
@@ -185,17 +188,25 @@ export default function RubricCriteriaEditor({
     }));
   }
 
+  /** The language this rubric is written in: the brief's, else its criteria names', else the screen's (28/12/2569). Every sentence
+   *  the editor writes into the rubric — AI or template — uses it, so an English screen never mixes English into a Thai rubric. */
+  function rubricLang(): "th" | "en" {
+    return rubricLanguage(`${assignmentName} ${assignmentDescription}`, criteria.map((c) => c.name), lang === "en" ? "en" : "th");
+  }
+  const thisCriterion = (l: "th" | "en") => (l === "en" ? "this criterion" : "เกณฑ์นี้");
+
   // One level count for the whole rubric (14/10/2569): adding or removing a level happens on EVERY criterion at once.
   // A new level slots in just above the lowest one (the scale stays best → worst); removing drops that same one, so best and worst stay.
   function setLevelCount(n: number) {
     if (n < MIN_LEVELS || n > MAX_LEVELS) return;
+    const rl = rubricLang();
     setCriteria((prev) => prev.map((c) => {
       if (c.levels.length === n) return c;
       const levels = [...c.levels];
       while (levels.length < n) {
         const pos = levels.length - 1;
-        const label = levels.some((lv) => lv.label === "พอใช้") ? t(`ระดับที่ ${levels.length}`, `Level ${levels.length}`) : "พอใช้";
-        levels.splice(pos, 0, { label, description: levelDescription(pos, levels.length + 1, c.name || t("เกณฑ์นี้", "this criterion"), lang) });
+        const label = levels.some((lv) => lv.label === "พอใช้") ? (rl === "en" ? `Level ${levels.length}` : `ระดับที่ ${levels.length}`) : "พอใช้";
+        levels.splice(pos, 0, { label, description: levelDescription(pos, levels.length + 1, c.name || thisCriterion(rl), rl) });
       }
       while (levels.length > n && levels.length > 2) levels.splice(levels.length - 2, 1);
       return { ...c, levels };
@@ -205,25 +216,62 @@ export default function RubricCriteriaEditor({
   // Old data can still hold criteria with different counts: the "let the AI even them out" button reshapes them all to the usual one.
   function unifyLevels() {
     const n = rubricLevelCount(criteria);
-    setCriteria((prev) => prev.map((c) => ({ ...c, levels: resizeLevels(c.levels, n, c.name || t("เกณฑ์นี้", "this criterion"), lang) })));
+    const rl = rubricLang();
+    setCriteria((prev) => prev.map((c) => ({ ...c, levels: resizeLevels(c.levels, n, c.name || thisCriterion(rl), rl) })));
   }
 
-  function generateLevels(cid: string) {
+  // A criterion's "Generate" (and "let the AI adjust this criterion" after a calibration, with its note as `feedback`): the AI writes
+  // that criterion's level wording — and its description when the teacher left it empty — in the rubric's language
+  // (POST /api/rubric-ai/levels, 28/12/2569). Until then it only filled in placeholder sentences in the SCREEN's language, so an
+  // English screen wrapped Thai criteria in English. When the AI can't answer, those placeholders are still used, in the rubric's language.
+  async function generateLevels(cid: string, feedback?: string) {
     const c = criteria.find((x) => x.id === cid);
     if (!c) return;
+    generateRequests.current[cid]?.abort();
+    const ctrl = new AbortController();
+    generateRequests.current[cid] = ctrl;
+    const rl = rubricLang();
     setGenerating((prev) => ({ ...prev, [cid]: true }));
-    setTimeout(() => {
-      const n = c.name || t("เกณฑ์นี้", "this criterion");
-      setCriteria((prev) =>
-        prev.map((x) =>
-          x.id !== cid ? x : {
-            ...x,
-            levels: x.levels.map((lv, i) => ({ ...lv, description: levelDescription(i, x.levels.length, n, lang) })),
-          }
-        )
+    setGenerateFallback((prev) => ({ ...prev, [cid]: undefined }));
+    const labels = c.levels.map((lv) => lv.label);
+    let wording: string[];
+    let description = "";
+    let fallback: RubricAiFailure | undefined;
+    try {
+      const res = await suggestLevels(
+        {
+          brief: [assignmentName.trim(), assignmentDescription.trim()].filter(Boolean).join("\n"),
+          lang: rl,
+          criterion: { name: c.name.trim() || thisCriterion(rl), description: c.description.trim(), points: Math.round(parseFloat(c.points)) || undefined },
+          // the stored names are Thai; an English rubric's AI sees them in English
+          levelLabels: labels.map((l) => getDisplayLabel(l, rl)),
+          otherCriteria: criteria.filter((x) => x.id !== cid && x.name.trim()).map((x) => x.name.trim()),
+          feedback,
+          attachments: assignmentAttachments,
+        },
+        ctrl.signal,
       );
-      setGenerating((prev) => ({ ...prev, [cid]: false }));
-    }, 900);
+      wording = res.levels.map((lv) => lv.description);
+      description = res.description;
+    } catch (err) {
+      if (ctrl.signal.aborted) return;
+      fallback = err instanceof RubricAiError ? err.reason : "failed";
+      wording = labels.map((_, i) => levelDescription(i, labels.length, c.name || thisCriterion(rl), rl));
+    }
+    if (ctrl.signal.aborted) return;
+    delete generateRequests.current[cid];
+    setCriteria((prev) =>
+      prev.map((x) =>
+        x.id !== cid ? x : {
+          ...x,
+          // the teacher's own description is kept; an empty one gets the AI's
+          description: x.description.trim() === "" && description ? description : x.description,
+          levels: x.levels.map((lv, i) => ({ ...lv, description: wording[i] ?? lv.description })),
+        }
+      )
+    );
+    setGenerateFallback((prev) => ({ ...prev, [cid]: fallback }));
+    setGenerating((prev) => ({ ...prev, [cid]: false }));
   }
 
   // What the teacher already entered on this page: name, description and the attachments' names / links
@@ -286,7 +334,7 @@ export default function RubricCriteriaEditor({
   function templateSuggestions(writeIn: "th" | "en"): AiSuggestion[] {
       const tpl = pickAiTemplate(aiBrief);
       if (tpl) {
-        return buildCriteria(tpl.criteria, 100, writeIn).map((c) => ({ name: c.name, description: c.description, points: c.maxPoints, levels: c.levels }));
+        return buildCriteria(tpl.criteria, 100, writeIn, true).map((c) => ({ name: c.name, description: c.description, points: c.maxPoints, levels: c.levels }));
       }
       const base = writeIn === "en"
         ? [
@@ -487,7 +535,7 @@ export default function RubricCriteriaEditor({
                   <button
                     type="button"
                     data-testid={`flag-ai-${c.id}`}
-                    onClick={() => generateLevels(c.id)}
+                    onClick={() => generateLevels(c.id, flagged[c.id])}
                     disabled={generating[c.id]}
                     title={t("เขียนคำอธิบายของทุกระดับในเกณฑ์นี้ใหม่ให้ต่างกันชัดขึ้น", "Rewrites the wording of every level of this criterion so they are easier to tell apart")}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--s-warn-bd)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-semibold text-[var(--s-warn-text)] hover:bg-[var(--s-warn-bg)] disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-bright)]"
@@ -541,6 +589,12 @@ export default function RubricCriteriaEditor({
                 </div>
                 <IconButton icon="trash" label={t("ลบเกณฑ์นี้", "Remove criterion")} tone="danger" onClick={() => removeCriterion(c.id, c.name)} disabled={criteria.length <= 1} />
               </div>
+              {generateFallback[c.id] && (
+                <div data-testid={`generate-fallback-${c.id}`} className="flex items-start gap-2 border-b border-[var(--s-warn-bd)] bg-[var(--s-warn-bg)] px-5 py-2 text-xs text-[var(--s-warn-text)]">
+                  <Icon name="alert-triangle" size="sm" />
+                  <span>{t(...GENERATE_FALLBACK_REASON[generateFallback[c.id]!])}</span>
+                </div>
+              )}
 
               <div className="px-5 py-4 border-b border-[var(--border-subtle)]">
                 <label className="block text-xs text-[var(--text-secondary)] mb-1.5">
@@ -827,6 +881,15 @@ const SKIP_REASON: Record<RubricAiResult["filesSkipped"][number]["reason"], [str
   unsupported_type: ["AI อ่านไฟล์ประเภทนี้ไม่ได้", "the AI can't read this file type"],
   too_large: ["ไฟล์ใหญ่เกินไป", "too large"],
   not_found: ["หาไฟล์ไม่พบ", "file not found"],
+};
+
+/** Under a criterion whose "Generate" got template wording instead of the AI's. */
+const GENERATE_FALLBACK_REASON: Record<RubricAiFailure, [string, string]> = {
+  not_connected: ["ยังไม่ได้เชื่อมต่อ AI จึงใช้คำอธิบายระดับจากแม่แบบ", "The AI isn't connected, so the levels use template wording"],
+  not_configured: ["ระบบ AI ยังไม่ได้ตั้งค่า จึงใช้คำอธิบายระดับจากแม่แบบ", "The AI isn't set up on the server, so the levels use template wording"],
+  busy: ["AI ไม่ว่างในขณะนี้ จึงใช้คำอธิบายระดับจากแม่แบบ กดสร้างอีกครั้งเพื่อลองใหม่", "The AI is busy right now, so the levels use template wording — press Generate to try again"],
+  unreadable: ["AI อ่านเกณฑ์หรือไฟล์แนบนี้ไม่ได้ จึงใช้คำอธิบายระดับจากแม่แบบ", "The AI couldn't read this criterion or its files, so the levels use template wording"],
+  failed: ["AI ตอบกลับไม่สำเร็จ จึงใช้คำอธิบายระดับจากแม่แบบ", "The AI didn't answer, so the levels use template wording"],
 };
 
 const FALLBACK_REASON: Record<RubricAiFailure, [string, string]> = {
