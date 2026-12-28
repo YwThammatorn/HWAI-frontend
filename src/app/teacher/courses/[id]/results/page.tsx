@@ -11,7 +11,7 @@ import { useGradingCategories } from "@/lib/gradingCategories";
 import { buildScoreBook, scoreBookToCsv, scoreCellFill, PRESSABLE_SCORE_CLASSES, SCORE_FILL_CLASSES, PENDING_FILL_CLASSES, MISSING_FILL_CLASSES, type ScoreCell, type ScoreBookRow } from "@/lib/scoreBook";
 import { useLanguage } from "@/context/LanguageContext";
 import { useCan } from "@/lib/useCan";
-import { useGradableAssignments } from "@/lib/useGradableAssignments";
+import { useGradableAssignments, useTaPreviewEmpty } from "@/lib/useGradableAssignments";
 import SearchInput from "@/components/SearchInput";
 import FilterSelect from "@/components/FilterSelect";
 import SortableTh from "@/components/SortableTh";
@@ -41,6 +41,7 @@ export default function ScoreBookPage() {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
   const { t } = useLanguage();
+  const taEmpty = useTaPreviewEmpty(id);
   const can = useCan();     // a TA looks at the Score Book but does not export it (10/11/2569)
   const { getCourse } = useCourses();
   const { getStudentsByCourse } = useStudents();
@@ -271,10 +272,10 @@ export default function ScoreBookPage() {
       {assignments.length === 0 || roster.length === 0 ? (
         <EmptyState
           icon="bar-chart"
-          title={roster.length === 0 ? t("ยังไม่มีนักศึกษาในวิชานี้", "No students in this course yet") : can.isTa ? t("ยังไม่ได้รับมอบหมายงาน", "No work assigned to you yet") : t("ยังไม่มีชิ้นงาน", "No assignments yet")}
+          title={roster.length === 0 ? t("ยังไม่มีนักศึกษาในวิชานี้", "No students in this course yet") : taEmpty ? taEmpty.title : can.isTa ? t("ยังไม่ได้รับมอบหมายงาน", "No work assigned to you yet") : t("ยังไม่มีชิ้นงาน", "No assignments yet")}
           description={roster.length === 0
             ? t("เพิ่มนักศึกษาก่อน คะแนนจะขึ้นที่นี่", "Add students first — their scores will appear here")
-            : can.isTa ? t("คะแนนของงานที่อาจารย์มอบหมายให้คุณจะขึ้นที่นี่", "Scores of the work your teacher gave you will appear here")
+            : taEmpty ? taEmpty.description : can.isTa ? t("คะแนนของงานที่อาจารย์มอบหมายให้คุณจะขึ้นที่นี่", "Scores of the work your teacher gave you will appear here")
             : t("สร้างชิ้นงานก่อน คะแนนจะขึ้นที่นี่", "Create an assignment first — scores will appear here")}
           action={can.isTa ? undefined :
             <Link

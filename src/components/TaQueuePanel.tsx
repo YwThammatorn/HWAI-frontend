@@ -10,6 +10,7 @@ import StatCard from "@/components/StatCard";
 import EmptyState from "@/components/EmptyState";
 import GradingStageChip from "@/components/GradingStageChip";
 import Icon from "@/components/Icon";
+import { useTaPreviewEmpty } from "@/lib/useGradableAssignments";
 
 /**
  * A TA's home in a course (10/11/2569, advisor R28): not the teacher's dashboard but their own queue — the pieces of work waiting for them and the
@@ -25,6 +26,7 @@ export default function TaQueuePanel({ courseId, assignments, subsOf, enrolled }
 }) {
   const { t } = useLanguage();
   const now = useNow();
+  const preview = useTaPreviewEmpty(courseId);
   const q = queueFigures(assignments, subsOf);
   const rows = [...assignments].sort((a, b) => (a.dueDate ?? "").localeCompare(b.dueDate ?? "")).map((a) => {
     const subs = subsOf(a.id);
@@ -37,8 +39,8 @@ export default function TaQueuePanel({ courseId, assignments, subsOf, enrolled }
       <div data-testid="ta-queue-empty">
         <EmptyState
           icon="clipboard-list"
-          title={t("ยังไม่ได้รับมอบหมายงาน", "No work assigned to you yet")}
-          description={t("อาจารย์จะมอบหมายงานที่คุณต้องตรวจให้ — คิวของคุณจะขึ้นที่นี่", "Your teacher assigns the work you grade — your queue will appear here")}
+          title={preview ? preview.title : t("ยังไม่ได้รับมอบหมายงาน", "No work assigned to you yet")}
+          description={preview ? preview.description : t("อาจารย์จะมอบหมายงานที่คุณต้องตรวจให้ — คิวของคุณจะขึ้นที่นี่", "Your teacher assigns the work you grade — your queue will appear here")}
         />
       </div>
     );

@@ -12,7 +12,11 @@ import GradingStageChip from "@/components/GradingStageChip";
 import { useGradingCategories } from "@/lib/gradingCategories";
 import { useAiGrading } from "@/lib/useAiGrading";
 import { useCan } from "@/lib/useCan";
-import { useGradableAssignments } from "@/lib/useGradableAssignments";
+import { useGradableAssignments, useTaPreviewEmpty } from "@/lib/useGradableAssignments";
+import { useCourseTasOf } from "@/lib/useCourseTas";
+import { useGradingAssignments } from "@/lib/grading-assignments";
+import { assignedAssignmentIds } from "@/lib/taWork";
+import TaChip from "@/components/TaChip";
 import { useLanguage } from "@/context/LanguageContext";
 import { dateLocale } from "@/lib/dateLocale";
 import SearchInput from "@/components/SearchInput";
@@ -70,6 +74,9 @@ export default function CourseGradingPage() {
   const { getCategoriesByCourse } = useGradingCategories();
   const { waitingUnits, sendWaiting } = useAiGrading();
   const can = useCan();
+  const courseTasOf = useCourseTasOf();
+  const { gradingAssignments } = useGradingAssignments();
+  const taEmpty = useTaPreviewEmpty(id);
   // Grading opens only once the due date and the students' late window have passed (15/10/2569) — see gradingOpen in lib/assignments.ts
   const now = useNow();
 
@@ -89,6 +96,8 @@ export default function CourseGradingPage() {
   const withdrawn = withdrawnIds(roster);
   const assignments = useGradableAssignments(id);     // a TA lists only the work a teacher gave them (10/11/2569)
   const categories = getCategoriesByCourse(id);
+  // who each assignment was given to (Assign work to TAs) — shown to the teacher on the assignment's card
+  const taWork = courseTasOf(id).map((ta) => ({ name: ta.name, ids: assignedAssignmentIds(gradingAssignments, id, ta.accountId) }));
   const today = new Date().toISOString().split("T")[0];
 
   if (!course) {
@@ -218,8 +227,8 @@ export default function CourseGradingPage() {
       {items.length === 0 ? (
         <EmptyState
           icon="check-square"
-          title={can.isTa ? t("ยังไม่ได้รับมอบหมายงาน", "No work assigned to you yet") : t("ยังไม่มีงานให้ตรวจ", "Nothing to grade yet")}
-          description={can.isTa ? t("งานที่อาจารย์มอบหมายให้คุณตรวจจะขึ้นที่นี่", "The work your teacher gives you to grade will appear here") : t("สร้างงานก่อน แล้วงานที่นักศึกษาส่งจะมาอยู่ที่นี่", "Create an assignment first — student submissions will queue up here")}
+          title={taEmpty ? taEmpty.title : can.isTa ? t("ยังไม่ได้รับมอบหมายงาน", "No work assigned to you yet") : t("ยังไม่มีงานให้ตรวจ", "Nothing to grade yet")}
+          description={taEmpty ? taEmpty.description : can.isTa ? t("งานที่อาจารย์มอบหมายให้คุณตรวจจะขึ้นที่นี่", "The work your teacher gives you to grade will appear here") : t("สร้างงานก่อน แล้วงานที่นักศึกษาส่งจะมาอยู่ที่นี่", "Create an assignment first — student submissions will queue up here")}
           action={can.isTa ? undefined :
             <Link
               href={`/teacher/courses/${id}/assignments/new`}
@@ -255,6 +264,7 @@ export default function CourseGradingPage() {
                 {visible.map(({ a, subs, p }) => {
                   const category = a.categoryId ? categories.find((c) => c.id === a.categoryId) : undefined;
                   const total = subs.length;
+                  const taNames = can.isTa ? "" : taWork.filter((w) => w.ids.has(a.id)).map((w) => w.name).join(", ");
                   return (
                     <AssignmentGradingCard
                       key={a.id}
@@ -276,7 +286,12 @@ export default function CourseGradingPage() {
                             {category.name} ({category.weight}%)
                           </span>
                           )}
-
+                          {taNames && (
+                            <TaChip testId="assigned-ta" className="max-w-full" title={taNames}>
+                              <Icon name="user" size="xs" />
+                              <span className="truncate">{t(`มอบให้ TA: ${taNames}`, `Assigned to TA: ${taNames}`)}</span>
+                            </TaChip>
+                          )}
                         </>
                       }
                       actions={

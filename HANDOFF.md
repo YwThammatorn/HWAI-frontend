@@ -1174,3 +1174,9 @@ Asked for: a central icon component, find and fix everything that had drifted, a
 - Capture (`report-ui/capture.mjs`): 1280×900 @2x, 61 shots. Locked-grading shots rewind data as well as the clock (`rewindData` / `restoreData`). Grading Review uses a Figma piece of a-uxui-13 (+ a pressed reference chip), Calibration and the TA Grade screen use a-uxui-17, new `ta-01b/ta-01c` for the Assign-work page. Run: production server on :3100, then `REPORT_H=900 REPORT_BASE=http://localhost:3100 node report-ui/capture.mjs`.
 - Docx: `build-report.js` renumbered to the book (3.6, 3.6.1–3.6.4) with captions/text rewritten for the new screens → `HWAI-UI-Report-11-11-v5.docx`; changes copy via `build-review.js` + `imgdiff.py`; wording for the book via `build-book-text.js` → `HWAI-book-text-changes.docx` (3.10 AI Agent + diagram from `ai-agent-diagram.html`, 4.2 experiment plan, Table 5.1/5.2 status proposals, figure renumbering). Docx and PNGs are git-ignored.
 - Suite 1080 passed / 31 skipped (prod build).
+
+## 26/12: TA preview and the "assigned to TA" note
+- Asked: why does "preview as TA" show work in a course with no TA; and show on the course Grading page which TA an assignment was given to.
+- Cause: the preview was deliberately unscoped (10/11: "a teacher previewing as TA still sees all"), so every assignment read as "assigned work". Now the preview shows the union of the work given to that course's TAs; no TA / nothing given → an empty state worded to the teacher (`useTaPreviewEmpty`).
+- New: `lib/useCourseTas.ts` (one rule for who a course's TAs are, also used by Assign work to TAs), `components/TaChip.tsx`; Grading card shows "Assigned to TA: names" (teacher only). DESIGN.md §9g.
+- Verified: full production suite 1092 passed / 31 skipped, rules 29 passed, screenshots at 1480px. Committed and pushed 28/12.
