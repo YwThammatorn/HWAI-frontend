@@ -9,7 +9,7 @@ import { useAssignments } from "@/lib/assignments";
 import { useGradingCategories } from "@/lib/gradingCategories";
 import { useLanguage } from "@/context/LanguageContext";
 import { useCan } from "@/lib/useCan";
-import { useGradableAssignments } from "@/lib/useGradableAssignments";
+import { useGradableAssignments, useTaPreviewEmpty } from "@/lib/useGradableAssignments";
 import { dateLocale } from "@/lib/dateLocale";
 import SearchInput from "@/components/SearchInput";
 import AssignmentTypeBadge from "@/components/AssignmentTypeBadge";
@@ -53,6 +53,7 @@ export default function AssignmentsPage() {
   const course = getCourse(id);
   const students = getStudentsByCourse(id).filter((s) => !isWithdrawn(s));
   const assignments = useGradableAssignments(id);     // a TA reads only the work a teacher gave them (10/11/2569)
+  const taEmpty = useTaPreviewEmpty(id);
   const categories = getCategoriesByCourse(id);
 
   if (!course) {
@@ -131,7 +132,8 @@ export default function AssignmentsPage() {
             ) : (
               <>
                 <IconTile icon="file-text" size="lg" tone="accent" className="mb-3" />
-                <p className="text-sm font-medium text-[var(--text-secondary)] mb-1">{t("ยังไม่มีชิ้นงาน", "No assignments yet")}</p>
+                <p className="text-sm font-medium text-[var(--text-secondary)] mb-1">{taEmpty ? taEmpty.title : t("ยังไม่มีชิ้นงาน", "No assignments yet")}</p>
+                {taEmpty && <p className="text-xs text-[var(--text-muted)]">{taEmpty.description}</p>}
                 {can.editAssignment && <p className="text-xs text-[var(--text-muted)] mb-4">{t("กด Create Assignment เพื่อเพิ่มชิ้นงานแรก", "Click Create Assignment to add your first one")}</p>}
                 {can.editAssignment && <Link
                   href={`/teacher/courses/${id}/assignments/new`}

@@ -9,13 +9,12 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCourses } from "@/lib/courses";
 import { useSectionRoles } from "@/lib/section-roles";
-import { useCohortStudents } from "@/lib/cohort-students";
+import { useCourseTasOf, type CourseTa } from "@/lib/useCourseTas";
 import { useManagedTeachers } from "@/lib/managed-teachers";
 import { useCurrentAccountId } from "@/lib/current-account";
 import { useAssignments, type Assignment } from "@/lib/assignments";
 import { useStudents, withdrawnIds } from "@/lib/students";
 import { useGradingAssignments } from "@/lib/grading-assignments";
-import { isEnrolledInSubjectThatTerm } from "@/lib/taAccess";
 import { assignedAssignmentIds, queueFigures } from "@/lib/taWork";
 import { useLanguage } from "@/context/LanguageContext";
 import Modal from "@/components/Modal";
@@ -23,13 +22,14 @@ import EmptyState from "@/components/EmptyState";
 import Icon from "@/components/Icon";
 import IconButton from "@/components/IconButton";
 import Avatar from "@/components/Avatar";
+import TaChip from "@/components/TaChip";
 
 function initialsOf(name: string) {
   const parts = name.trim().split(/\s+/);
   return ((parts[0]?.[0] ?? "") + (parts[1]?.[0] ?? "")).toUpperCase() || "?";
 }
 
-interface TaRow { accountId: string; name: string; studentId: string }
+type TaRow = CourseTa;
 
 // ─── Pick the assignments of one TA (centred popup) ──────────────────────────────────────
 
@@ -104,13 +104,13 @@ function AssignWorkModal({ ta, assignments, selected, onSave, onClose }: {
 export default function AssignWorkPage() {
   const { id } = useParams<{ id: string }>();
   const { t } = useLanguage();
-  const { getCourse, courses: allCourses } = useCourses();
-  const { cohortStudents } = useCohortStudents();
+  const { getCourse } = useCourses();
   const { getTeachersByCourse } = useManagedTeachers();
-  const { getRolesBySection, hasPermission } = useSectionRoles();
+  const { hasPermission } = useSectionRoles();
+  const courseTasOf = useCourseTasOf();
   const { gradingAssignments, addGradingAssignment, updateGradingAssignment, removeGradingAssignment } = useGradingAssignments();
   const { getAssignmentsByCourse, getSubmissionsByAssignment } = useAssignments();
-  const { students: allEnrollments, getStudentsByCourse } = useStudents();
+  const { getStudentsByCourse } = useStudents();
   const currentAccountId = useCurrentAccountId();
   const course = getCourse(id);
   // Same rule as the Collaborators page: the primary teacher (admin-assigned) or a role with the right to edit settings; fail open for an unresolved session.
@@ -121,18 +121,7 @@ export default function AssignWorkPage() {
 
   const assignments = useMemo(() => (course ? [...getAssignmentsByCourse(course.id)].sort((a, b) => (a.dueDate ?? "").localeCompare(b.dueDate ?? "")) : []), [course, getAssignmentsByCourse]);
 
-  // the course's TAs: appointed on Collaborators and not enrolled in this subject this term (the same rule that gives them the TA hat)
-  const tas = useMemo<TaRow[]>(() => {
-    if (!course) return [];
-    return getRolesBySection(course.id)
-      .filter((r) => r.role === "ta")
-      .map((r): TaRow | null => {
-        const s = cohortStudents.find((c) => c.id === r.accountId);
-        if (!s || isEnrolledInSubjectThatTerm(s.studentId, course, allCourses, allEnrollments)) return null;
-        return { accountId: s.id, name: `${s.firstName} ${s.lastName}`, studentId: s.studentId };
-      })
-      .filter((x): x is TaRow => x !== null);
-  }, [course, getRolesBySection, cohortStudents, allCourses, allEnrollments]);
+  const tas = course ? courseTasOf(course.id) : [];
 
   const withdrawn = useMemo(() => (course ? withdrawnIds(getStudentsByCourse(course.id)) : new Set<string>()), [course, getStudentsByCourse]);
   const liveSubs = (assignmentId: string) => getSubmissionsByAssignment(assignmentId).filter((s) => !withdrawn.has(s.studentId));
@@ -216,7 +205,7 @@ export default function AssignWorkPage() {
                       ) : (
                         <ul className="flex flex-wrap gap-1.5" aria-label={t("งานที่มอบหมาย", "Assigned work")}>
                           {mine.map((a) => (
-                            <li key={a.id} className="inline-flex h-6 max-w-[180px] items-center truncate rounded-md border border-[var(--role-ta-border)] bg-[var(--role-ta-bg)] px-2 text-xs font-semibold text-[var(--role-ta-text)]">{a.name}</li>
+                            <li key={a.id} className="flex min-w-0"><TaChip className="max-w-[180px]" title={a.name}><span className="truncate">{a.name}</span></TaChip></li>
                           ))}
                         </ul>
                       )}

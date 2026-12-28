@@ -436,3 +436,56 @@ test.describe("Assign work to TAs (the teacher's page)", () => {
     await expect.poll(async () => (await stored(page))[0]?.scope.assignmentIds).toEqual(["a-q"]);
   });
 });
+
+// 26/12/2569 — the teacher's "preview as TA" shows what the course's TAs really have, and the course Grading page says who was given what.
+test.describe("the teacher's TA preview and the assigned-to note", () => {
+  async function teacher(page: Page, url: string, grading: unknown[] = GRADING) {
+    await page.addInitScript(() => {
+      if (sessionStorage.getItem("tt_seeded")) return;
+      sessionStorage.setItem("tt_seeded", "1");
+      localStorage.setItem("hwai_user", JSON.stringify({ name: "Somsak", email: "somsak@kmitl.ac.th", role: "teacher" }));
+    });
+    await seed(page, null, grading);
+    await go(page, url);
+  }
+  /** The preview lives in memory only, so everything after the switch is reached by clicking, never by page.goto. */
+  async function previewCourse(page: Page, name: RegExp) {
+    await page.getByRole("button", { name: /Switch view|Switch role/ }).click();
+    await page.getByRole("button", { name: "TA", exact: true }).click();
+    await expect(page.getByTestId("ta-note")).toBeVisible();
+    await page.getByRole("link", { name }).click();
+    await expect(page).toHaveURL(/\/teacher\/courses\/c-ta-a2?$/);        // the My Courses cards use the same test ids
+  }
+
+  test("preview shows only the work given to the course's TAs", async ({ page }) => {
+    await teacher(page, "/teacher/courses");
+    await previewCourse(page, /^(?!.*section 2).*UX Course/);
+    await expect(page.getByTestId("ta-queue-row-a-q")).toBeVisible();
+    await expect(page.getByTestId("ta-queue-row-a-other")).toHaveCount(0);
+  });
+
+  test("preview of a course with no TA has no work, and says why", async ({ page }) => {
+    await teacher(page, "/teacher/courses");
+    await previewCourse(page, /UX Course section 2/);
+    await expect(page.getByTestId("ta-queue-empty")).toContainText("This course has no TAs yet");
+    await expect(page.getByTestId("ta-queue")).toHaveCount(0);
+  });
+
+  test("preview when a TA is appointed but given nothing: empty, pointing at the Assign-work page", async ({ page }) => {
+    await teacher(page, "/teacher/courses", []);
+    await previewCourse(page, /^(?!.*section 2).*UX Course/);
+    await expect(page.getByTestId("ta-queue-empty")).toContainText("No work assigned to a TA yet");
+  });
+
+  test("the course Grading page names the TA on an assigned assignment, and only there", async ({ page }) => {
+    await teacher(page, `${A}/grading`);
+    await expect(page.locator("main li", { hasText: "Quiz" }).getByTestId("assigned-ta")).toHaveText("Assigned to TA: Tia Test");
+    await expect(page.locator("main li", { hasText: "Other work" }).getByTestId("assigned-ta")).toHaveCount(0);
+  });
+
+  test("a TA does not see the note on their own Grading page", async ({ page }) => {
+    await asTa(page, `${A}/grading`);
+    await expect(page.locator("main li", { hasText: "Quiz" }).getByTestId("ta-grade")).toBeVisible();
+    await expect(page.getByTestId("assigned-ta")).toHaveCount(0);
+  });
+});
